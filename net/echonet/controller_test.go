@@ -6,6 +6,9 @@ package echonet
 
 import (
 	"context"
+	"fmt"
+	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -214,4 +217,91 @@ func TestController(t *testing.T) {
 		conf.TransportConfig().SetTCPEnabled(true)
 		testControllerSearchWithConfig(t, conf)
 	})
+}
+
+func discoveryTestMessage(addr string, propertyCode protocol.PropertyCode, list []byte) *protocol.Message {
+	msg := protocol.NewMessage()
+	msg.From.IP = net.ParseIP(addr)
+	msg.From.Port = 3610
+	msg.SetSEOJ(NodeProfileObjectCode)
+	msg.SetDEOJ(NodeProfileObjectCode)
+	if propertyCode == NodeProfileClassInstanceListNotification {
+		msg.SetESV(protocol.ESVNotification)
+	} else {
+		msg.SetESV(protocol.ESVReadResponse)
+	}
+	prop := protocol.NewProperty()
+	prop.SetCode(propertyCode)
+	prop.SetData(list)
+	msg.AddProperty(prop)
+	return msg
+}
+
+func TestControllerDiscoveryKeepsSupportedInstances(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		property    protocol.PropertyCode
+		list        []byte
+		wantDevices int
+		wantNode    bool
+	}{
+		{"mixed D6", NodeProfileClassSelfNodeInstanceListS, []byte{2, 0x0f, 0x20, 1, 2, 0x91, 1}, 1, true},
+		{"mixed D5", NodeProfileClassInstanceListNotification, []byte{3, 0x0e, 0xf0, 1, 2, 0x91, 1, 0x0f, 0x20, 1}, 1, true},
+		{"unsupported only", NodeProfileClassSelfNodeInstanceListS, []byte{1, 0x0f, 0x20, 1}, 0, true},
+		{"incomplete list", NodeProfileClassSelfNodeInstanceListS, []byte{2, 2, 0x91, 1}, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := newController()
+			const address = "192.0.2.10"
+			err := ctrl.OnMessage(discoveryTestMessage(address, tc.property, tc.list))
+			if err != nil {
+				t.Fatal(err)
+			}
+			node, found := ctrl.LookupNode(address)
+			if found != tc.wantNode {
+				t.Fatalf("node found = %v, want %v", found, tc.wantNode)
+			}
+			if !found {
+				return
+			}
+			if got := len(node.Profiles()); got != 1 {
+				t.Errorf("found %d profiles, want 1", got)
+			}
+			if got := len(node.Devices()); got != tc.wantDevices {
+				t.Errorf("found %d devices, want %d", got, tc.wantDevices)
+			}
+			if tc.wantDevices > 0 {
+				if _, err := node.LookupObject(0x029101); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestControllerDiscoveryConcurrentRegistry(t *testing.T) {
+	const count = 16
+	ctrl := newController()
+	var wg sync.WaitGroup
+	for i := range count {
+		addr := fmt.Sprintf("192.0.2.%d", i+1)
+		for range 2 {
+			wg.Go(func() {
+				msg := discoveryTestMessage(addr, NodeProfileClassSelfNodeInstanceListS, []byte{1, 2, 0x91, 1})
+				if err := ctrl.OnMessage(msg); err != nil {
+					t.Error(err)
+				}
+				ctrl.Nodes()
+			})
+		}
+	}
+	wg.Wait()
+	nodes := ctrl.Nodes()
+	if len(nodes) != count {
+		t.Fatalf("found %d nodes, want %d", len(nodes), count)
+	}
+	nodes[0] = nil
+	if ctrl.Nodes()[0] == nil {
+		t.Fatal("mutating returned nodes changed the registry")
+	}
 }

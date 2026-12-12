@@ -6,6 +6,8 @@ package echonet
 
 import (
 	"context"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/cybergarage/uecho-go/net/echonet/protocol"
@@ -47,6 +49,7 @@ type Controller interface {
 
 type controller struct {
 	*localNode
+	discoveryMu        sync.RWMutex
 	foundNodes         []Node
 	controllerListener ControllerListener
 }
@@ -78,12 +81,16 @@ func newController(opts ...ControllerOption) *controller {
 
 // SetListener sets a listener to receive the Echonet messages.
 func (ctrl *controller) SetListener(l ControllerListener) {
+	ctrl.discoveryMu.Lock()
 	ctrl.controllerListener = l
+	ctrl.discoveryMu.Unlock()
 }
 
 // Nodes returns found nodes.
 func (ctrl *controller) Nodes() []Node {
-	return ctrl.foundNodes
+	ctrl.discoveryMu.RLock()
+	defer ctrl.discoveryMu.RUnlock()
+	return slices.Clone(ctrl.foundNodes)
 }
 
 // LookupNode returns a node which has the specified address.
@@ -144,6 +151,8 @@ func (ctrl *controller) Search(ctx context.Context) error {
 
 // Clear clears all found nodes.
 func (ctrl *controller) Clear() error {
+	ctrl.discoveryMu.Lock()
+	defer ctrl.discoveryMu.Unlock()
 	ctrl.foundNodes = make([]Node, 0)
 	return nil
 }

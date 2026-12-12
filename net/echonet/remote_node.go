@@ -86,6 +86,11 @@ func newRemoteNodeWithInstanceListMessage(msg *protocol.Message) (*remoteNode, e
 			obj := NewProfileWithCode(objCode)
 			return obj, nil
 		}
+		// The local class catalog can lag behind a peer's instance list.
+		// Skip unsupported devices without losing the node or its other devices.
+		if _, known := SharedStandardDatabase().LookupObject(objCode); !known {
+			return nil, nil
+		}
 		return NewDeviceWithCode(objCode)
 	}
 
@@ -98,13 +103,13 @@ func newRemoteNodeWithInstanceListMessage(msg *protocol.Message) (*remoteNode, e
 		}
 		switch v := obj.(type) {
 		case Profile:
-			node.AddProfile(v)
+			if v.Code() != NodeProfileObjectCode {
+				node.AddProfile(v)
+			}
 		case Device:
 			node.AddDevice(v)
 		}
 	}
-
-	node.AddProfile(NewNodeProfile())
 
 	return node, nil
 }
