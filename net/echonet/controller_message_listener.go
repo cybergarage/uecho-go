@@ -61,8 +61,11 @@ func (ctrl *controller) OnMessage(msg *protocol.Message) error {
 		ctrl.parseNodeProfileMessage(msg)
 	}
 
-	if ctrl.controllerListener != nil {
-		ctrl.controllerListener.ControllerMessageReceived(msg)
+	ctrl.discoveryMu.RLock()
+	listener := ctrl.controllerListener
+	ctrl.discoveryMu.RUnlock()
+	if listener != nil {
+		listener.ControllerMessageReceived(msg)
 	}
 
 	return nil
@@ -86,14 +89,19 @@ func (ctrl *controller) parseNodeProfileMessage(msg *protocol.Message) {
 
 // addNode adds a specified node if the node is not added.
 func (ctrl *controller) addNode(notifyNode Node) bool {
+	ctrl.discoveryMu.Lock()
 	if slices.ContainsFunc(ctrl.foundNodes, notifyNode.Equals) {
+		ctrl.discoveryMu.Unlock()
 		return false
 	}
 
 	ctrl.foundNodes = append(ctrl.foundNodes, notifyNode)
+	listener := ctrl.controllerListener
+	ctrl.discoveryMu.Unlock()
 
-	if ctrl.controllerListener != nil {
-		ctrl.controllerListener.ControllerNewNodeFound(notifyNode)
+	// Callers may inspect the registry from their discovery callback.
+	if listener != nil {
+		listener.ControllerNewNodeFound(notifyNode)
 	}
 
 	return true
